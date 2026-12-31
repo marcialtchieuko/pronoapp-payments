@@ -1,17 +1,22 @@
 const PLANS = {
   afrique: {
-    weekly: { amount: 7000, currency: "XAF", days: 7 },
-    monthly: { amount: 25000, currency: "XAF", days: 30 },
+    daily: { amount: 1000, currency: "XAF", days: 1 },
+    weekly: { amount: 5000, currency: "XAF", days: 7 },
+    monthly: { amount: 15000, currency: "XAF", days: 30 },
   },
   afrique_ouest: {
-    weekly: { amount: 7000, currency: "XOF", days: 7 },
-    monthly: { amount: 25000, currency: "XOF", days: 30 },
+    daily: { amount: 1000, currency: "XOF", days: 1 },
+    weekly: { amount: 5000, currency: "XOF", days: 7 },
+    monthly: { amount: 15000, currency: "XOF", days: 30 },
   },
   europe: {
-    weekly: { amount: 11, currency: "EUR", days: 7 },
-    monthly: { amount: 38, currency: "EUR", days: 30 },
+    daily: { amount: 2, currency: "EUR", days: 1 },
+    weekly: { amount: 8, currency: "EUR", days: 7 },
+    monthly: { amount: 23, currency: "EUR", days: 30 },
   },
 };
+
+const PLAN_NAMES = { daily: "Journalier", weekly: "Hebdomadaire", monthly: "Mensuel" };
 
 // Pays utilisant le XAF (zone CEMAC)
 const XAF_COUNTRIES = ["CM", "GA", "CG", "TD", "CF", "GQ"];
@@ -44,6 +49,11 @@ export default {
 
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: CORS_HEADERS });
+    }
+
+    // Permet de vérifier quelle version des tarifs est en ligne.
+    if (url.pathname === "/plans" && request.method === "GET") {
+      return json(PLANS);
     }
 
     if (url.pathname === "/create-payment" && request.method === "POST") {
@@ -97,7 +107,7 @@ async function handleCreatePayment(request, env) {
         amount: planInfo.amount,
         currency: planInfo.currency,
         reference,
-        description: `Abonnement VIP PronoApp - ${plan === "weekly" ? "Hebdomadaire" : "Mensuel"}`,
+        description: `Abonnement VIP PronoApp - ${PLAN_NAMES[plan]}`,
         callback: env.APP_URL,
         metadata: { user_id: userId, days: planInfo.days, plan, region: regionKey },
       }),
@@ -167,7 +177,7 @@ async function handleWebhook(request, env) {
   console.log("statut final retenu:", realStatus);
 
   if (SUCCESS_STATUSES.includes(realStatus)) {
-    await unlockVip(env, userId, plan, days);
+    await unlockVip(env, reference, userId, plan, days);
   }
 
   return new Response("OK", { status: 200 });
@@ -175,20 +185,20 @@ async function handleWebhook(request, env) {
 
 const SUCCESS_STATUSES = ["complete", "completed", "success", "successful"];
 
-async function unlockVip(env, userId, plan, days) {
-  const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
-  const patchRes = await fetch(`${env.SUPABASE_URL}/rest/v1/profiles?id=eq.${userId}`, {
-    method: "PATCH",
+// La base ne compte chaque référence qu'une seule fois (voir apply_payment).
+async function unlockVip(env, reference, userId, plan, days) {
+  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/apply_payment`, {
+    method: "POST",
     headers: {
       apikey: env.SUPABASE_SERVICE_ROLE_KEY,
       Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
       "Content-Type": "application/json",
-      Prefer: "return=minimal",
     },
-    body: JSON.stringify({ vip_active: true, vip_plan: plan, vip_expires_at: expiresAt }),
+    body: JSON.stringify({ p_reference: reference, p_user: userId, p_plan: plan, p_days: days }),
   });
-  console.log("maj supabase statut:", patchRes.status, await patchRes.text());
-  return patchRes.ok;
+  const text = await res.text();
+  console.log("maj supabase statut:", res.status, text);
+  return res.ok && text === "true";
 }
 
 async function handleConfirmPayment(request, env, refFromQuery) {
@@ -219,7 +229,7 @@ async function handleConfirmPayment(request, env, refFromQuery) {
     const plan = meta.plan || null;
 
     if (SUCCESS_STATUSES.includes(status) && userId && days > 0) {
-      const ok = await unlockVip(env, userId, plan, days);
+      const ok = await unlockVip(env, reference, userId, plan, days);
       return json({ success: ok, status });
     }
 
